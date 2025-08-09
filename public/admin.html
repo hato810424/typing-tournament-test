@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>管理 | Typing Tournament</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <style>
+      main { display: grid; gap: 16px; max-width: 800px; margin: 16px auto; }
+      textarea { width: 100%; min-height: 120px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      input[type="text"], input[type="number"] { width: 100%; }
+      form { display: grid; gap: 12px; }
+      .row { display: grid; gap: 8px; }
+      .players { display: grid; gap: 6px; }
+      .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+      .hint { color: #888; font-size: 12px; }
+      button { padding: 8px 12px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>管理画面</h1>
+    </header>
+    <main>
+      <section>
+        <div class="row">
+          <label>管理シークレット</label>
+          <input id="secret" type="text" placeholder="secret" />
+        </div>
+        <div class="grid-2">
+          <div class="row">
+            <label>タイトル</label>
+            <input id="title" type="text" placeholder="Typing Tournament" />
+          </div>
+          <div class="row">
+            <label>人数（2の冪）</label>
+            <input id="size" type="number" min="2" step="2" value="8" />
+          </div>
+        </div>
+        <div class="row">
+          <div style="display:flex; gap:8px; align-items:center; justify-content:space-between;">
+            <label>参加者（1行に1名）</label>
+            <div style="display:flex; gap:8px;">
+              <button id="btnShuffle" type="button">ランダム並び替え</button>
+              <button id="btnAutoSeed" type="button">番号付与</button>
+            </div>
+          </div>
+          <textarea id="players" placeholder="Player 1\nPlayer 2\n..."></textarea>
+          <div class="hint">例: 8人なら8行。余りは空欄でもOK（空文字は無視）。</div>
+        </div>
+        <div class="row">
+          <button id="btnApply">反映</button>
+          <span id="status" class="hint"></span>
+        </div>
+      </section>
+      <section>
+        <h2>試合結果</h2>
+        <div class="grid-2">
+          <div class="row">
+            <label>ラウンド</label>
+            <select id="round"></select>
+          </div>
+          <div class="row">
+            <label>試合</label>
+            <select id="index"></select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="row">
+            <label>スコアA</label>
+            <input id="scoreA" type="number" min="0" value="0" />
+          </div>
+          <div class="row">
+            <label>スコアB</label>
+            <input id="scoreB" type="number" min="0" value="0" />
+          </div>
+        </div>
+        <div class="row" id="pairNames" class="hint"></div>
+        <div class="row" style="display:flex; gap:8px; flex-wrap: wrap;">
+          <button id="pickA" type="button">A 勝者にする</button>
+          <button id="pickB" type="button">B 勝者にする</button>
+          <button id="jumpNext" type="button">未決定の次へ →</button>
+          <button id="clearMatch" type="button">この試合をクリア</button>
+        </div>
+        <div class="row">
+          <button id="btnResult">登録</button>
+          <span id="statusResult" class="hint"></span>
+        </div>
+      </section>
+      <section>
+        <h2>現在の状態</h2>
+        <pre id="current" style="white-space: pre-wrap"></pre>
+      </section>
+    </main>
+    <script>
+      async function fetchState() {
+        const res = await fetch('/api/state');
+        return res.json();
+      }
+      function toLines(text) {
+        return text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      }
+      let cached = null;
+      function roundsCount(size) { return Math.log2(size|0) | 0; }
+      function fillRoundsAndMatches(preserveSelected = false) {
+        const size = cached?.size || (cached?.players?.length ?? 8);
+        const rc = roundsCount(size);
+        const roundSel = document.getElementById('round');
+        const indexSel = document.getElementById('index');
+        const prevRound = preserveSelected ? Number(roundSel.value || 0) : 0;
+        const prevIndex = preserveSelected ? Number(indexSel.value || 0) : 0;
+        const label = (r) => (rc - r === 1 ? '決勝' : rc - r === 2 ? '準決勝' : rc - r === 3 ? '準々決勝' : `R${r+1}`);
+        roundSel.innerHTML = Array.from({length: rc}, (_, r) => `<option value="${r}">${label(r)}</option>`).join('');
+        const selRound = Math.min(prevRound, Math.max(0, rc - 1));
+        roundSel.value = String(selRound);
+        const matchesInRound = size >> (selRound + 1);
+        indexSel.innerHTML = Array.from({length: matchesInRound}, (_, i) => `<option value="${i}">#${i+1}</option>`).join('');
+        const selIndex = Math.min(prevIndex, Math.max(0, matchesInRound - 1));
+        indexSel.value = String(selIndex);
+      }
+      function getSeedName(round, matchIndex, side) {
+        const names = cached?.players || [];
+        const size = cached?.size || names.length;
+        if (round === 0) {
+          const idxA = matchIndex * 2;
+          const idxB = idxA + 1;
+          return side === 'A' ? (names[idxA] ?? '') : (names[idxB] ?? '');
+        }
+        const prevRound = round - 1;
+        const prevMatch = matchIndex * 2 + (side === 'A' ? 0 : 1);
+        const prev = cached?.matches?.find(m => m.round === prevRound && m.index === prevMatch);
+        if (!prev) return '';
+        const nameA = getSeedName(prevRound, prevMatch, 'A');
+        const nameB = getSeedName(prevRound, prevMatch, 'B');
+        return prev.winner === 'A' ? nameA : prev.winner === 'B' ? nameB : '';
+      }
+      function updatePairNamesPreview() {
+        const round = Number(document.getElementById('round').value || 0);
+        const index = Number(document.getElementById('index').value || 0);
+        const a = getSeedName(round, index, 'A') || '未定';
+        const b = getSeedName(round, index, 'B') || '未定';
+        document.getElementById('pairNames').textContent = `A: ${a}  vs  B: ${b}`;
+      }
+      async function init() {
+        cached = await fetchState();
+        document.getElementById('current').textContent = JSON.stringify(cached, null, 2);
+        document.getElementById('title').value = cached.title || '';
+        document.getElementById('size').value = cached.size || (cached.players?.length || 8);
+        document.getElementById('players').value = (cached.players || []).join('\n');
+        fillRoundsAndMatches(false);
+        updatePairNamesPreview();
+      }
+      async function apply() {
+        const secret = document.getElementById('secret').value || 'secret';
+        const title = document.getElementById('title').value.trim();
+        const size = Number(document.getElementById('size').value);
+        const players = toLines(document.getElementById('players').value);
+        const payload = { title, size, players };
+        const res = await fetch('/api/update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret },
+          body: JSON.stringify(payload)
+        });
+        const statusEl = document.getElementById('status');
+        if (res.ok) {
+          statusEl.textContent = '更新しました（結果はリセットされます）';
+          cached = await fetchState();
+          document.getElementById('current').textContent = JSON.stringify(cached, null, 2);
+          fillRoundsAndMatches(false);
+          updatePairNamesPreview();
+        } else {
+          const err = await res.json().catch(() => ({ error: 'unknown' }));
+          statusEl.textContent = 'エラー: ' + (err.error || res.status);
+        }
+      }
+      async function submitResult(winnerOverride) {
+        const secret = document.getElementById('secret').value || 'secret';
+        const round = Number(document.getElementById('round').value);
+        const index = Number(document.getElementById('index').value);
+        const scoreA = Number(document.getElementById('scoreA').value);
+        const scoreB = Number(document.getElementById('scoreB').value);
+        const winner = winnerOverride || localStorage.getItem('admin_last_winner') || 'A';
+        const res = await fetch('/api/result', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret },
+          body: JSON.stringify({ round, index, scoreA, scoreB, winner })
+        });
+        const statusEl = document.getElementById('statusResult');
+        if (res.ok) {
+          statusEl.textContent = '登録しました';
+          cached = await fetchState();
+          document.getElementById('current').textContent = JSON.stringify(cached, null, 2);
+          // 次の未決定へ自動ジャンプ
+          jumpToNextPending();
+        } else {
+          const err = await res.json().catch(() => ({ error: 'unknown' }));
+          statusEl.textContent = 'エラー: ' + (err.error || res.status);
+        }
+      }
+      async function clearCurrentMatch() {
+        const secret = document.getElementById('secret').value || 'secret';
+        const round = Number(document.getElementById('round').value);
+        const index = Number(document.getElementById('index').value);
+        const res = await fetch('/api/result/clear', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-admin-secret': secret },
+          body: JSON.stringify({ round, index })
+        });
+        const statusEl = document.getElementById('statusResult');
+        if (res.ok) {
+          statusEl.textContent = 'クリアしました';
+          cached = await fetchState();
+          document.getElementById('current').textContent = JSON.stringify(cached, null, 2);
+          updatePairNamesPreview();
+        } else {
+          const err = await res.json().catch(() => ({ error: 'unknown' }));
+          statusEl.textContent = 'エラー: ' + (err.error || res.status);
+        }
+      }
+      function jumpToNextPending() {
+        if (!cached) return;
+        const size = cached.size || cached.players?.length || 8;
+        const rc = roundsCount(size);
+        for (let r = 0; r < rc; r++) {
+          const matches = size >> (r + 1);
+          for (let i = 0; i < matches; i++) {
+            const found = cached.matches?.find(m => m.round === r && m.index === i);
+            if (!found || !found.winner) {
+              document.getElementById('round').value = String(r);
+              fillRoundsAndMatches(true);
+              document.getElementById('index').value = String(i);
+              updatePairNamesPreview();
+              return;
+            }
+          }
+        }
+      }
+      function setWinnerAndPreview(side) {
+        localStorage.setItem('admin_last_winner', side);
+        submitResult(side);
+      }
+      document.getElementById('round').addEventListener('change', () => { fillRoundsAndMatches(true); updatePairNamesPreview(); });
+      document.getElementById('index').addEventListener('change', updatePairNamesPreview);
+      document.getElementById('pickA').addEventListener('click', () => setWinnerAndPreview('A'));
+      document.getElementById('pickB').addEventListener('click', () => setWinnerAndPreview('B'));
+      document.getElementById('jumpNext').addEventListener('click', jumpToNextPending);
+      document.getElementById('btnShuffle').addEventListener('click', () => {
+        const lines = toLines(document.getElementById('players').value);
+        for (let i = lines.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [lines[i], lines[j]] = [lines[j], lines[i]]; }
+        document.getElementById('players').value = lines.join('\n');
+      });
+      document.getElementById('btnAutoSeed').addEventListener('click', () => {
+        const lines = toLines(document.getElementById('players').value);
+        document.getElementById('players').value = lines.map((n, i) => `${String(i+1).padStart(2,'0')}. ${n}`).join('\n');
+      });
+      document.getElementById('btnApply').addEventListener('click', (e) => { e.preventDefault(); apply(); });
+      document.getElementById('btnResult').addEventListener('click', (e) => { e.preventDefault(); submitResult(); });
+      document.getElementById('clearMatch').addEventListener('click', (e) => { e.preventDefault(); clearCurrentMatch(); });
+      init();
+    </script>
+  </body>
+  </html>
+
